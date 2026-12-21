@@ -361,7 +361,10 @@ class GeneralSettings extends Settings
 
     public ?string $telegram_sync_connected_at = null;
 
-    /** @var array<int, array{id: string, title: string, is_private: bool}> */
+    /**
+     * Cached Telegram channels available for playlist scheduling.
+     * Each entry: ['id' => string, 'title' => string, 'is_private' => bool].
+     */
     public array $telegram_sync_channels = [];
 
     /** Send alerts by email, using the shared SMTP settings (Settings > SMTP) */
