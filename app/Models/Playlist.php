@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\EpgSourceType;
 use App\Enums\PlaylistChannelId;
 use App\Enums\PlaylistSourceType;
+use App\Enums\PlaylistSyncMode;
 use App\Enums\SeriesProbeScope;
 use App\Enums\Status;
 use App\Jobs\MatchMediaServerSources;
@@ -12,6 +13,7 @@ use App\Jobs\SyncSeriesStrmFiles;
 use App\Jobs\SyncVodStrmFiles;
 use App\Jobs\UpdateXtreamStats;
 use App\Services\DvrVodIntegrationService;
+use App\Services\TelegramListenerService;
 use App\Settings\GeneralSettings;
 use App\Traits\HasDefaultAuth;
 use App\Traits\ShortUrlTrait;
@@ -121,6 +123,9 @@ class Playlist extends Model
         'auto_resync_on_failure' => 'boolean',
         'auto_resync_retries' => 'integer',
         'resync_attempt' => 'integer',
+        'sync_mode' => PlaylistSyncMode::class,
+        'telegram_cooldown_minutes' => 'integer',
+        'telegram_last_triggered_at' => 'datetime',
         'share_cache_across_playlists' => 'boolean',
         'cache_prefetch_episodes' => 'integer',
         'cache_prefetch_keep_days' => 'integer',
@@ -144,6 +149,22 @@ class Playlist extends Model
             if ($playlist->wasChanged(['default_auth_mode', 'internal_auth_secret'])) {
                 app(DvrVodIntegrationService::class)->refreshStreamUrls($playlist);
                 $playlist->dispatchStrmRefresh();
+            }
+
+            if ($playlist->wasChanged(['sync_mode', 'telegram_channel_id', 'auto_sync'])) {
+                $telegram = app(TelegramListenerService::class);
+                if ($telegram->isConnected()) {
+                    $telegram->syncSubscriptionsQuietly();
+                }
+            }
+        });
+
+        static::deleted(function (Playlist $playlist): void {
+            if ($playlist->usesTelegramSync() && filled($playlist->telegram_channel_id)) {
+                $telegram = app(TelegramListenerService::class);
+                if ($telegram->isConnected()) {
+                    $telegram->syncSubscriptionsQuietly();
+                }
             }
         });
     }
@@ -170,6 +191,21 @@ class Playlist extends Model
     public function getFolderPathAttribute(): string
     {
         return "playlist/{$this->uuid}";
+    }
+
+    public function syncMode(): PlaylistSyncMode
+    {
+        return $this->sync_mode ?? PlaylistSyncMode::Cron;
+    }
+
+    public function usesCronSync(): bool
+    {
+        return $this->syncMode()->usesCron();
+    }
+
+    public function usesTelegramSync(): bool
+    {
+        return $this->syncMode()->usesTelegram();
     }
 
     /**

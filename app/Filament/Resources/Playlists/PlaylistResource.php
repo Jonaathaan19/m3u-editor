@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Playlists;
 
 use App\Enums\PlaylistSourceType;
+use App\Enums\PlaylistSyncMode;
 use App\Enums\SeriesProbeScope;
 use App\Enums\Status;
 use App\Facades\PlaylistFacade;
@@ -12,6 +13,7 @@ use App\Filament\Actions\FetchTmdbIdsForGroupsAction;
 use App\Filament\Actions\ModalActionGroup;
 use App\Filament\Actions\RegexTesterAction;
 use App\Filament\Clusters\Settings\Pages\ManageCacheSettings;
+use App\Filament\Clusters\Settings\Pages\ManageIntegrationSettings;
 use App\Filament\Concerns\HasCopilotSupport;
 use App\Filament\Pages\EasyEditor;
 use App\Filament\Pages\SportsGames;
@@ -62,6 +64,7 @@ use App\Services\EpgCacheService;
 use App\Services\M3uProxyService;
 use App\Services\ProfileService;
 use App\Services\SyncPipelineService;
+use App\Services\TelegramListenerService;
 use App\Services\TmdbService;
 use App\Services\XtreamService;
 use App\Settings\GeneralSettings;
@@ -82,6 +85,7 @@ use Filament\Actions\ViewAction;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\Component;
 use Filament\Forms\Components\FileUpload;
+use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\ModalTableSelect;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
@@ -371,9 +375,28 @@ class PlaylistResource extends Resource implements CopilotResource
                     ->label(__('Next Sync'))
                     ->toggleable()
                     ->formatStateUsing(function ($state, $record) {
-                        $nextSync = $record->auto_sync ? $record->nextScheduledSyncAfter(now()) : null;
+                        if (! $record->auto_sync) {
+                            return 'N/A';
+                        }
+
+                        if (! $record->usesCronSync() && $record->usesTelegramSync()) {
+                            return __('Telegram');
+                        }
+
+                        $nextSync = $record->nextScheduledSyncAfter(now());
 
                         return $nextSync ? app(DateFormatService::class)->format($nextSync) : 'N/A';
+                    })
+                    ->tooltip(function ($record): ?string {
+                        if (! $record->auto_sync || ! $record->usesTelegramSync()) {
+                            return null;
+                        }
+
+                        $channel = $record->telegram_channel_name ?: $record->telegram_channel_id;
+
+                        return $channel
+                            ? __('Telegram channel: :channel', ['channel' => $channel])
+                            : __('Telegram sync enabled');
                     })
                     ->sortable(),
                 TextColumn::make('sync_time')
@@ -1728,7 +1751,7 @@ class PlaylistResource extends Resource implements CopilotResource
                         ->schema([
                             Toggle::make('auto_sync')
                                 ->label(__('Automatically sync playlist'))
-                                ->helperText(__('When enabled, the playlist will be automatically re-synced at the specified interval.'))
+                                ->helperText(__('When enabled, the playlist will be automatically re-synced using the selected trigger method.'))
                                 ->live()
                                 ->inline(false)
                                 ->default(true),
@@ -1738,6 +1761,15 @@ class PlaylistResource extends Resource implements CopilotResource
                                 ->inline(false)
                                 ->default(false),
                         ]),
+
+                    ToggleButtons::make('sync_mode')
+                        ->label(__('Sync Method'))
+                        ->options(PlaylistSyncMode::class)
+                        ->default(PlaylistSyncMode::Cron)
+                        ->inline()
+                        ->live()
+                        ->columnSpanFull()
+                        ->hidden(fn (Get $get): bool => ! $get('auto_sync')),
 
                     TextInput::make('sync_interval')
                         ->label(__('Sync Schedule'))
@@ -1752,7 +1784,86 @@ class PlaylistResource extends Resource implements CopilotResource
                         ->helperText(fn ($get) => ($nextSync = Playlist::nextSyncForInterval($get('sync_interval')))
                             ? 'Next scheduled sync: '.app(DateFormatService::class)->format($nextSync)
                             : 'Specify the CRON schedule for automatic sync, e.g. "0 3 * * *".')
-                        ->hidden(fn (Get $get): bool => ! $get('auto_sync')),
+                        ->hidden(function (Get $get): bool {
+                            if (! $get('auto_sync')) {
+                                return true;
+                            }
+
+                            $mode = $get('sync_mode');
+                            $resolved = $mode instanceof PlaylistSyncMode
+                                ? $mode
+                                : (PlaylistSyncMode::tryFrom((string) $mode) ?? PlaylistSyncMode::Cron);
+
+                            return ! $resolved->usesCron();
+                        }),
+
+                    Callout::make(__('Telegram Not Connected'))
+                        ->color('warning')
+                        ->columnSpanFull()
+                        ->description(__('Connect your Telegram account under Settings > Integrations > Telegram to select a private update channel.'))
+                        ->actions([
+                            Action::make('configure_telegram_integration')
+                                ->label(__('Open Telegram Settings'))
+                                ->icon('heroicon-m-arrow-top-right-on-square')
+                                ->url(fn (): string => ManageIntegrationSettings::getUrl(['tab' => 'telegram'])),
+                        ])
+                        ->visible(function (Get $get): bool {
+                            if (! $get('auto_sync')) {
+                                return false;
+                            }
+
+                            $mode = $get('sync_mode');
+                            $resolved = $mode instanceof PlaylistSyncMode
+                                ? $mode
+                                : (PlaylistSyncMode::tryFrom((string) $mode) ?? PlaylistSyncMode::Cron);
+
+                            return $resolved->usesTelegram() && ! app(TelegramListenerService::class)->isConnected();
+                        }),
+
+                    Grid::make()
+                        ->columns(2)
+                        ->columnSpanFull()
+                        ->schema([
+                            Select::make('telegram_channel_id')
+                                ->label(__('Telegram Channel'))
+                                ->searchable()
+                                ->options(fn (): array => app(TelegramListenerService::class)->channelOptions())
+                                ->placeholder(__('Select a Telegram channel'))
+                                ->helperText(__('New posts in this channel will automatically trigger a playlist sync.'))
+                                ->required(function (Get $get): bool {
+                                    $mode = $get('sync_mode');
+                                    $resolved = $mode instanceof PlaylistSyncMode
+                                        ? $mode
+                                        : (PlaylistSyncMode::tryFrom((string) $mode) ?? PlaylistSyncMode::Cron);
+
+                                    return (bool) $get('auto_sync')
+                                        && $resolved->usesTelegram()
+                                        && app(TelegramListenerService::class)->isConnected();
+                                })
+                                ->afterStateUpdated(function (Set $set, ?string $state): void {
+                                    $set('telegram_channel_name', app(TelegramListenerService::class)->channelTitleById($state));
+                                }),
+                            Hidden::make('telegram_channel_name'),
+                            TextInput::make('telegram_cooldown_minutes')
+                                ->label(__('Telegram Cooldown (minutes)'))
+                                ->numeric()
+                                ->default(5)
+                                ->minValue(0)
+                                ->maxValue(1440)
+                                ->helperText(__('Ignore duplicate posts within this window after a Telegram-triggered sync (0 disables cooldown).')),
+                        ])
+                        ->visible(function (Get $get): bool {
+                            if (! $get('auto_sync')) {
+                                return false;
+                            }
+
+                            $mode = $get('sync_mode');
+                            $resolved = $mode instanceof PlaylistSyncMode
+                                ? $mode
+                                : (PlaylistSyncMode::tryFrom((string) $mode) ?? PlaylistSyncMode::Cron);
+
+                            return $resolved->usesTelegram() && app(TelegramListenerService::class)->isConnected();
+                        }),
 
                     Grid::make()
                         ->columns(2)
@@ -1778,7 +1889,20 @@ class PlaylistResource extends Resource implements CopilotResource
 
                     Callout::make(__('Last Synced'))
                         ->columnSpan(2)
-                        ->description(fn ($record) => app(DateFormatService::class)->format($record?->synced)),
+                        ->description(function (?Playlist $record): string {
+                            $lastSynced = app(DateFormatService::class)->format($record?->synced);
+
+                            if (! $record?->telegram_last_triggered_at) {
+                                return $lastSynced;
+                            }
+
+                            $lastTelegram = app(DateFormatService::class)->format($record->telegram_last_triggered_at);
+                            $preview = filled($record->telegram_last_message_preview)
+                                ? " — \"{$record->telegram_last_message_preview}\""
+                                : '';
+
+                            return "{$lastSynced} • ".__('Last Telegram trigger: :time', ['time' => $lastTelegram]).$preview;
+                        }),
                 ]),
         ];
 

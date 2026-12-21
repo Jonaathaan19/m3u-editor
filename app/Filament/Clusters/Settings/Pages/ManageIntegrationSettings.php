@@ -7,7 +7,9 @@ use App\Filament\Clusters\Settings\Pages\Concerns\BaseSettingsPage;
 use App\Filament\Resources\AedProfiles\AedProfileResource;
 use App\Services\EspnSportsService;
 use App\Services\Sports\SportsService;
+use App\Services\TelegramListenerService;
 use App\Services\TheSportsDbService;
+use App\Settings\GeneralSettings;
 use BackedEnum;
 use Exception;
 use Filament\Actions\Action;
@@ -26,6 +28,8 @@ use Filament\Schemas\Components\Tabs;
 use Filament\Schemas\Components\Tabs\Tab;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 
 class ManageIntegrationSettings extends BaseSettingsPage
@@ -557,6 +561,226 @@ class ManageIntegrationSettings extends BaseSettingsPage
                                             ->hint(__('Recommended'))
                                             ->hintIcon('heroicon-m-light-bulb')
                                             ->helperText(__('Only these leagues are fetched and offered in M3U TV and AED profiles. Leave empty to use every league.')),
+                                    ]),
+                            ]),
+                        Tab::make(__('Telegram'))
+                            ->id('telegram')
+                            ->icon('heroicon-m-paper-airplane')
+                            ->schema([
+                                Section::make(__('Telegram Channel Sync'))
+                                    ->description(__('Connect a Telegram user account (MTProto) to watch private provider update channels and automatically trigger playlist syncs in real time.'))
+                                    ->columnSpanFull()
+                                    ->icon('heroicon-m-paper-airplane')
+                                    ->schema([
+                                        Callout::make(fn (): string => app(TelegramListenerService::class)->isConnected()
+                                            ? __('Connected as :account', [
+                                                'account' => app(GeneralSettings::class)->telegram_sync_account_label ?? __('Telegram Account'),
+                                            ])
+                                            : __('Not Connected'))
+                                            ->color(fn (): string => app(TelegramListenerService::class)->isConnected() ? 'success' : 'gray')
+                                            ->description(function (): string {
+                                                $service = app(TelegramListenerService::class);
+                                                if (! $service->isConnected()) {
+                                                    return __('Connect your Telegram account using your API ID and API Hash from my.telegram.org. Once connected, you can select private channels in any playlist\'s Scheduling tab.');
+                                                }
+
+                                                $count = count(app(GeneralSettings::class)->telegram_sync_channels);
+
+                                                return __(':count channel(s) available for playlist scheduling. Sessions are stored encrypted and used in read-only mode.', [
+                                                    'count' => $count,
+                                                ]);
+                                            }),
+
+                                        Actions::make([
+                                            Action::make('telegram_send_code')
+                                                ->label(__('Connect Telegram Account'))
+                                                ->icon('heroicon-m-link')
+                                                ->color('primary')
+                                                ->visible(fn (): bool => ! app(TelegramListenerService::class)->isConnected())
+                                                ->modalHeading(__('Connect Telegram Account'))
+                                                ->modalDescription(__('Enter your API ID and API Hash from my.telegram.org along with your phone number. Telegram will send you a one-time verification code.'))
+                                                ->schema([
+                                                    TextInput::make('api_id')
+                                                        ->label(__('API ID'))
+                                                        ->numeric()
+                                                        ->required()
+                                                        ->hintAction(
+                                                            Action::make('get_telegram_api_id')
+                                                                ->label(__('Get API credentials'))
+                                                                ->icon('heroicon-o-arrow-top-right-on-square')
+                                                                ->iconPosition('after')
+                                                                ->url('https://my.telegram.org/apps')
+                                                                ->openUrlInNewTab(true)
+                                                        ),
+                                                    TextInput::make('api_hash')
+                                                        ->label(__('API Hash'))
+                                                        ->password()
+                                                        ->revealable()
+                                                        ->required(),
+                                                    TextInput::make('phone')
+                                                        ->label(__('Phone Number'))
+                                                        ->placeholder(__('+15550109999'))
+                                                        ->helperText(__('Include your country code (e.g. +1 for US).'))
+                                                        ->required(),
+                                                ])
+                                                ->action(function (array $data): void {
+                                                    try {
+                                                        $result = app(TelegramListenerService::class)->sendCode(
+                                                            apiId: (string) $data['api_id'],
+                                                            apiHash: (string) $data['api_hash'],
+                                                            phone: (string) $data['phone'],
+                                                        );
+
+                                                        Cache::put(
+                                                            'telegram_pending_auth:'.auth()->id(),
+                                                            Crypt::encryptString((string) json_encode([
+                                                                'api_id' => (string) $data['api_id'],
+                                                                'api_hash' => (string) $data['api_hash'],
+                                                                'phone' => (string) $data['phone'],
+                                                                'phone_code_hash' => $result['phone_code_hash'],
+                                                            ])),
+                                                            now()->addMinutes(5),
+                                                        );
+
+                                                        Notification::make()
+                                                            ->success()
+                                                            ->title(__('Verification Code Sent'))
+                                                            ->body(__('Check your Telegram app for the login code, then click "Verify Code".'))
+                                                            ->send();
+                                                    } catch (Exception $e) {
+                                                        Notification::make()
+                                                            ->danger()
+                                                            ->title(__('Failed to Send Code'))
+                                                            ->body($e->getMessage())
+                                                            ->send();
+                                                    }
+                                                }),
+
+                                            Action::make('telegram_verify_code')
+                                                ->label(__('Verify Code'))
+                                                ->icon('heroicon-m-check-badge')
+                                                ->color('success')
+                                                ->visible(fn (): bool => ! app(TelegramListenerService::class)->isConnected()
+                                                    && Cache::has('telegram_pending_auth:'.auth()->id()))
+                                                ->modalHeading(__('Enter Telegram Verification Code'))
+                                                ->schema([
+                                                    TextInput::make('code')
+                                                        ->label(__('Verification Code'))
+                                                        ->required(),
+                                                    TextInput::make('password')
+                                                        ->label(__('2FA Password (optional)'))
+                                                        ->password()
+                                                        ->revealable()
+                                                        ->helperText(__('Only required if two-step verification is enabled on your Telegram account.')),
+                                                ])
+                                                ->action(function (array $data): void {
+                                                    $cacheKey = 'telegram_pending_auth:'.auth()->id();
+                                                    $encrypted = Cache::get($cacheKey);
+                                                    if (! is_string($encrypted)) {
+                                                        Notification::make()
+                                                            ->danger()
+                                                            ->title(__('Verification Session Expired'))
+                                                            ->body(__('Please click "Connect Telegram Account" to request a new code.'))
+                                                            ->send();
+
+                                                        return;
+                                                    }
+
+                                                    try {
+                                                        /** @var array{api_id: string, api_hash: string, phone: string, phone_code_hash: string} $pending */
+                                                        $pending = json_decode(Crypt::decryptString($encrypted), true, 512, JSON_THROW_ON_ERROR);
+
+                                                        $result = app(TelegramListenerService::class)->verifyCode(
+                                                            apiId: $pending['api_id'],
+                                                            apiHash: $pending['api_hash'],
+                                                            phone: $pending['phone'],
+                                                            phoneCodeHash: $pending['phone_code_hash'],
+                                                            code: (string) $data['code'],
+                                                            password: isset($data['password']) ? (string) $data['password'] : null,
+                                                        );
+
+                                                        Cache::forget($cacheKey);
+
+                                                        Notification::make()
+                                                            ->success()
+                                                            ->title(__('Telegram Connected'))
+                                                            ->body(__('Connected as :account (:count channels loaded).', [
+                                                                'account' => $result['account_label'],
+                                                                'count' => $result['channels_count'],
+                                                            ]))
+                                                            ->send();
+                                                    } catch (Exception $e) {
+                                                        Notification::make()
+                                                            ->danger()
+                                                            ->title(__('Verification Failed'))
+                                                            ->body($e->getMessage())
+                                                            ->send();
+                                                    }
+                                                }),
+
+                                            Action::make('telegram_refresh_channels')
+                                                ->label(__('Refresh Channels'))
+                                                ->icon('heroicon-m-arrow-path')
+                                                ->color('gray')
+                                                ->visible(fn (): bool => app(TelegramListenerService::class)->isConnected())
+                                                ->action(function (): void {
+                                                    try {
+                                                        $channels = app(TelegramListenerService::class)->refreshChannels();
+                                                        Notification::make()
+                                                            ->success()
+                                                            ->title(__('Channels Refreshed'))
+                                                            ->body(__('Loaded :count channel(s) from Telegram.', ['count' => count($channels)]))
+                                                            ->send();
+                                                    } catch (Exception $e) {
+                                                        Notification::make()
+                                                            ->danger()
+                                                            ->title(__('Refresh Failed'))
+                                                            ->body($e->getMessage())
+                                                            ->send();
+                                                    }
+                                                }),
+
+                                            Action::make('telegram_check_health')
+                                                ->label(__('Check Listener Status'))
+                                                ->icon('heroicon-m-signal')
+                                                ->color('gray')
+                                                ->visible(fn (): bool => app(TelegramListenerService::class)->isConnected())
+                                                ->action(function (): void {
+                                                    $health = app(TelegramListenerService::class)->health();
+                                                    if ($health['ok'] && $health['connected']) {
+                                                        Notification::make()
+                                                            ->success()
+                                                            ->title(__('Listener Online'))
+                                                            ->body(__('Connected to Telegram and watching :count channel(s).', [
+                                                                'count' => $health['subscribed_count'],
+                                                            ]))
+                                                            ->send();
+
+                                                        return;
+                                                    }
+
+                                                    Notification::make()
+                                                        ->warning()
+                                                        ->title(__('Listener Offline or Disconnected'))
+                                                        ->body($health['error'] ?? __('Telegram listener is running but not currently connected.'))
+                                                        ->send();
+                                                }),
+
+                                            Action::make('telegram_disconnect')
+                                                ->label(__('Disconnect'))
+                                                ->icon('heroicon-m-x-circle')
+                                                ->color('danger')
+                                                ->requiresConfirmation()
+                                                ->visible(fn (): bool => app(TelegramListenerService::class)->isConnected())
+                                                ->action(function (): void {
+                                                    app(TelegramListenerService::class)->disconnect();
+                                                    Notification::make()
+                                                        ->success()
+                                                        ->title(__('Telegram Disconnected'))
+                                                        ->body(__('Your Telegram session has been cleared.'))
+                                                        ->send();
+                                                }),
+                                        ])->columnSpanFull(),
                                     ]),
                             ]),
                     ]),

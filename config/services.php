@@ -140,4 +140,19 @@ return [
         'hide_login_form' => env('OIDC_HIDE_LOGIN_FORM', false),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Telegram MTProto Listener
+    |--------------------------------------------------------------------------
+    |
+    | Local supervisor-managed Python Telethon worker used to watch private
+    | Telegram channels and trigger playlist syncs in real time.
+    |
+    */
+    'telegram_listener' => [
+        'enabled' => filter_var(env('TELEGRAM_LISTENER_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
+        'url' => env('TELEGRAM_LISTENER_URL', 'http://127.0.0.1:36810'),
+        'token' => env('TELEGRAM_LISTENER_TOKEN'),
+    ],
+
 ];

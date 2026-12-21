@@ -345,6 +345,25 @@ class GeneralSettings extends Settings
 
     public ?string $telegram_chat_id = null;
 
+    // Telegram MTProto integration (private channel playlist sync triggers)
+    public ?bool $telegram_sync_enabled = false;
+
+    public ?string $telegram_sync_api_id = null;
+
+    public ?string $telegram_sync_api_hash = null;
+
+    public ?string $telegram_sync_phone = null;
+
+    /** Encrypted Telethon StringSession payload (encrypted via Crypt::encryptString) */
+    public ?string $telegram_sync_session = null;
+
+    public ?string $telegram_sync_account_label = null;
+
+    public ?string $telegram_sync_connected_at = null;
+
+    /** @var array<int, array{id: string, title: string, is_private: bool}> */
+    public array $telegram_sync_channels = [];
+
     /** Send alerts by email, using the shared SMTP settings (Settings > SMTP) */
     public ?bool $email_alerts_enabled = false;
 

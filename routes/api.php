@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\DispatcharrController;
 use App\Http\Controllers\Api\EpgApiController;
 use App\Http\Controllers\Api\M3uProxyApiController;
 use App\Http\Controllers\Api\PluginApiController;
+use App\Http\Controllers\Api\TelegramListenerController;
 use App\Http\Controllers\Api\TvApiController;
 use App\Http\Controllers\ArrWebhookController;
 use App\Http\Controllers\DvrCallbackController;
@@ -20,6 +21,18 @@ use Illuminate\Support\Facades\Route;
 Route::post('webhooks/arr/{integration:webhook_secret}', [ArrWebhookController::class, 'receive'])
     ->middleware('throttle:120,1,arr-webhook')
     ->name('webhooks.arr');
+
+/*
+ * Internal Telegram MTProto listener callbacks (authenticated via X-Internal-Token).
+ */
+Route::prefix('internal/telegram')->group(function () {
+    Route::post('event', [TelegramListenerController::class, 'event'])
+        ->middleware('throttle:120,1,telegram-internal')
+        ->name('api.internal.telegram.event');
+    Route::get('bootstrap', [TelegramListenerController::class, 'bootstrap'])
+        ->middleware('throttle:30,1,telegram-internal')
+        ->name('api.internal.telegram.bootstrap');
+});
 
 /*
  * EPG API routes (used by the in-app EPG viewer)

@@ -330,6 +330,11 @@ RUN if [ -f /opt/m3u-proxy/requirements.txt ]; then \
         pip3 install --no-cache-dir --break-system-packages -r /opt/m3u-proxy/requirements.txt; \
     fi
 
+# Install Telegram MTProto listener Python dependencies
+COPY ./docker/telegram-listener/requirements.txt /tmp/telegram-listener-requirements.txt
+RUN pip3 install --no-cache-dir --break-system-packages -r /tmp/telegram-listener-requirements.txt && \
+    rm -f /tmp/telegram-listener-requirements.txt
+
 # Copy Comskip binary from builder stage
 COPY --from=comskip_builder /opt/comskip/comskip /usr/local/bin/comskip
 # Copy libargtable2.so* that comskip depends on at runtime (Alpine musl loader)

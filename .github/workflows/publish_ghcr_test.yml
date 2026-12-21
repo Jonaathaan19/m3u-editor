@@ -1,0 +1,104 @@
+name: GHCR Test Build (Fork)
+
+on:
+  push:
+    branches:
+      - feat/telegram-playlist-sync
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image tag suffix, published as test-<tag> (e.g. telegram-sync)'
+        required: true
+        default: 'telegram-sync'
+        type: string
+      channel:
+        description: 'm3u-proxy branch to bundle'
+        required: true
+        default: 'master'
+        type: choice
+        options:
+          - master
+          - dev
+          - experimental
+      platform:
+        description: 'Target architecture for your server'
+        required: true
+        default: 'linux/amd64'
+        type: choice
+        options:
+          - linux/amd64
+          - linux/arm64
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    name: Build & Push to GHCR
+    runs-on: ${{ (inputs.platform || 'linux/amd64') == 'linux/arm64' && 'ubuntu-22.04-arm' || 'ubuntu-latest' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Resolve image metadata
+        id: meta
+        env:
+          RAW_TAG: ${{ inputs.tag || 'telegram-sync' }}
+          RAW_CHANNEL: ${{ inputs.channel || 'master' }}
+          RAW_PLATFORM: ${{ inputs.platform || 'linux/amd64' }}
+          RAW_REPO: ${{ github.repository }}
+        run: |
+          if ! echo "$RAW_TAG" | grep -Eq '^[a-z0-9][a-z0-9._-]{0,60}$'; then
+            echo "::error::Invalid tag '$RAW_TAG' (use lowercase letters, numbers, '.', '_' or '-')"
+            exit 1
+          fi
+          IMAGE="ghcr.io/$(echo "$RAW_REPO" | tr '[:upper:]' '[:lower:]')"
+          TAG="test-${RAW_TAG}"
+          SHA="$(git rev-parse --short HEAD)"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "channel=${RAW_CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "platform=${RAW_PLATFORM}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ steps.meta.outputs.platform }}
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          build-args: |
+            GIT_BRANCH=${{ github.ref_name }}
+            GIT_COMMIT=${{ steps.meta.outputs.sha }}
+            GIT_TAG=${{ steps.meta.outputs.tag }}
+            M3U_PROXY_REPO=https://github.com/m3ue/m3u-proxy.git
+            M3U_PROXY_BRANCH=${{ steps.meta.outputs.channel }}
+          cache-from: type=gha,scope=ghcr-test-${{ steps.meta.outputs.platform }}
+          cache-to: type=gha,mode=max,scope=ghcr-test-${{ steps.meta.outputs.platform }}
+          provenance: false
+          sbom: false
+
+      - name: Summary
+        run: |
+          echo "## 🧪 GHCR Test Image Published" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo '```yaml' >> "$GITHUB_STEP_SUMMARY"
+          echo "image: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Branch:** \`${{ github.ref_name }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Commit:** \`${{ steps.meta.outputs.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Platform:** \`${{ steps.meta.outputs.platform }}\`" >> "$GITHUB_STEP_SUMMARY"

@@ -113,6 +113,11 @@ class RefreshPlaylist extends Command
                     return;
                 }
 
+                // Telegram-only playlists do not run on a CRON schedule
+                if (! $playlist->usesCronSync()) {
+                    return;
+                }
+
                 // Otherwise wait for the next scheduled sync (for a failed playlist, counted from its last attempt)
                 $lastRun = $playlist->synced ?? now()->subYears(1);
                 $nextDue = $cronExpression->getNextRunDate($lastRun->toDateTimeImmutable());

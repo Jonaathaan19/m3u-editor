@@ -71,6 +71,12 @@ export SUPERVISOR_PHP_USER="root"
 export APP_URL="${APP_URL:-http://localhost}"
 export APP_PORT="${APP_PORT:-36400}" # Default 36400
 
+# Telegram MTProto Listener (private channel playlist sync triggers)
+export TELEGRAM_LISTENER_ENABLED="${TELEGRAM_LISTENER_ENABLED:-true}"
+export TELEGRAM_LISTENER_HOST="${TELEGRAM_LISTENER_HOST:-127.0.0.1}"
+export TELEGRAM_LISTENER_PORT="${TELEGRAM_LISTENER_PORT:-36810}"
+export TELEGRAM_LARAVEL_INTERNAL_URL="${TELEGRAM_LARAVEL_INTERNAL_URL:-http://127.0.0.1:${APP_PORT}}"
+
 # Xtream API endpoint port (separate nginx instance for Xtream-only access)
 export XTREAM_PORT="${XTREAM_PORT:-36401}" # Default 36401
 export XTREAM_ONLY_ENABLED="${XTREAM_ONLY_ENABLED:-false}" # Default disabled
