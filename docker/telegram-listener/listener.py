@@ -30,14 +30,33 @@ logger = logging.getLogger("telegram-listener")
 HOST = os.environ.get("TELEGRAM_LISTENER_HOST", "127.0.0.1")
 PORT = int(os.environ.get("TELEGRAM_LISTENER_PORT", "36810"))
 LARAVEL_URL = os.environ.get("TELEGRAM_LARAVEL_INTERNAL_URL", "http://127.0.0.1").rstrip("/")
+ENV_FILE = os.environ.get("TELEGRAM_LARAVEL_ENV_FILE", "/var/www/html/.env")
+
+
+def read_dotenv_value(key: str) -> str:
+    try:
+        with open(ENV_FILE, "r", encoding="utf-8") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == key:
+                    val = v.strip()
+                    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                        val = val[1:-1]
+                    return val.strip()
+    except OSError:
+        return ""
+    return ""
 
 
 def resolve_internal_token() -> str:
-    explicit = os.environ.get("TELEGRAM_LISTENER_TOKEN", "").strip()
+    explicit = os.environ.get("TELEGRAM_LISTENER_TOKEN", "").strip() or read_dotenv_value("TELEGRAM_LISTENER_TOKEN")
     if explicit:
         return explicit
 
-    app_key = os.environ.get("APP_KEY", "").strip()
+    app_key = os.environ.get("APP_KEY", "").strip() or read_dotenv_value("APP_KEY")
     if not app_key:
         return ""
 
@@ -45,6 +64,13 @@ def resolve_internal_token() -> str:
 
 
 INTERNAL_TOKEN = resolve_internal_token()
+
+
+def get_internal_token() -> str:
+    global INTERNAL_TOKEN
+    if not INTERNAL_TOKEN:
+        INTERNAL_TOKEN = resolve_internal_token()
+    return INTERNAL_TOKEN
 
 
 class ListenerState:
@@ -138,12 +164,13 @@ state = ListenerState()
 
 
 async def forward_event_to_laravel(channel_id: str, message: str, message_id: str) -> None:
-    if not INTERNAL_TOKEN:
+    token = get_internal_token()
+    if not token:
         logger.warning("Cannot forward event: internal token is empty")
         return
 
     url = f"{LARAVEL_URL}/api/internal/telegram/event"
-    headers = {"X-Internal-Token": INTERNAL_TOKEN}
+    headers = {"X-Internal-Token": token}
     payload = {
         "channel_id": channel_id,
         "message": message[:4096],
@@ -163,16 +190,15 @@ async def forward_event_to_laravel(channel_id: str, message: str, message_id: st
 
 
 async def bootstrap_from_laravel() -> None:
-    if not INTERNAL_TOKEN:
-        logger.info("No internal token configured; skipping startup bootstrap")
-        return
-
     url = f"{LARAVEL_URL}/api/internal/telegram/bootstrap"
-    headers = {"X-Internal-Token": INTERNAL_TOKEN}
 
     # Wait for nginx + php-fpm to become ready on container boot
     for attempt in range(1, 16):
         await asyncio.sleep(3 if attempt == 1 else 5)
+        token = get_internal_token()
+        if not token:
+            continue
+        headers = {"X-Internal-Token": token}
         try:
             async with ClientSession(timeout=ClientTimeout(total=10)) as session:
                 async with session.get(url, headers=headers) as resp:
@@ -197,8 +223,9 @@ async def bootstrap_from_laravel() -> None:
 
 @web.middleware
 async def auth_middleware(request: web.Request, handler):
+    token = get_internal_token()
     provided = request.headers.get("X-Internal-Token", "")
-    if not INTERNAL_TOKEN or not hmac.compare_digest(INTERNAL_TOKEN, provided):
+    if not token or not hmac.compare_digest(token, provided):
         return web.json_response({"error": "Unauthorized"}, status=401)
     return await handler(request)
 
