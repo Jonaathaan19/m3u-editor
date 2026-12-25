@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Enums\PlaylistSyncMode;
 use App\Jobs\ProcessM3uImport;
 use App\Models\Playlist;
+use App\Rules\ValidRegexPattern;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -33,6 +34,15 @@ class TelegramSyncTriggerService
         $skipped = [];
 
         foreach ($playlists as $playlist) {
+            if (! $this->matchesMessageRegex($playlist->telegram_message_regex, $messageText, $playlist->id)) {
+                $skipped[] = [
+                    'playlist_id' => $playlist->id,
+                    'reason' => 'regex_mismatch',
+                ];
+
+                continue;
+            }
+
             $lock = Cache::lock("playlist-telegram-sync:{$playlist->id}", 10);
 
             if (! $lock->get()) {
@@ -102,5 +112,28 @@ class TelegramSyncTriggerService
             'queued' => $queued,
             'skipped' => $skipped,
         ];
+    }
+
+    private function matchesMessageRegex(?string $pattern, string $messageText, int $playlistId): bool
+    {
+        $trimmed = trim((string) $pattern);
+
+        if ($trimmed === '') {
+            return true;
+        }
+
+        $compiled = ValidRegexPattern::compile($trimmed, 'imu');
+        $result = @preg_match($compiled, $messageText);
+
+        if ($result === false) {
+            Log::warning('TelegramSyncTrigger: invalid regex pattern configured on playlist', [
+                'playlist_id' => $playlistId,
+                'pattern' => $trimmed,
+            ]);
+
+            return false;
+        }
+
+        return $result === 1;
     }
 }

@@ -267,6 +267,7 @@ it('renders sync method options in EditPlaylist and saves telegram settings', fu
             'sync_mode' => PlaylistSyncMode::Telegram->value,
             'telegram_channel_id' => '-1007777777777',
             'telegram_cooldown_minutes' => 10,
+            'telegram_message_regex' => '^-{5,}|\b\d{1,2}:\d{2}\s*(?:am|pm)\b',
         ])
         ->call('save')
         ->assertHasNoFormErrors();
@@ -274,5 +275,92 @@ it('renders sync method options in EditPlaylist and saves telegram settings', fu
     $playlist->refresh();
     expect($playlist->sync_mode)->toBe(PlaylistSyncMode::Telegram)
         ->and($playlist->telegram_channel_id)->toBe('-1007777777777')
-        ->and($playlist->telegram_cooldown_minutes)->toBe(10);
+        ->and($playlist->telegram_cooldown_minutes)->toBe(10)
+        ->and($playlist->telegram_message_regex)->toBe('^-{5,}|\b\d{1,2}:\d{2}\s*(?:am|pm)\b');
+
+    Livewire::test(EditPlaylist::class, ['record' => $playlist->id])
+        ->fillForm([
+            'telegram_message_regex' => '[invalid(',
+        ])
+        ->call('save')
+        ->assertHasFormErrors(['telegram_message_regex']);
+});
+
+it('filters incoming telegram messages by optional playlist regex before syncing', function () {
+    $filteredPlaylist = Playlist::factory()->for($this->user)->create([
+        'auto_sync' => true,
+        'sync_mode' => PlaylistSyncMode::Telegram,
+        'telegram_channel_id' => '-1003333333333',
+        'telegram_cooldown_minutes' => 0,
+        'telegram_message_regex' => '^-{5,}|\b\d{1,2}:\d{2}\s*(?:am|pm)\b|\b\d{2}\s*[-:]',
+    ]);
+
+    $unfilteredPlaylist = Playlist::factory()->for($this->user)->create([
+        'auto_sync' => true,
+        'sync_mode' => PlaylistSyncMode::Telegram,
+        'telegram_channel_id' => '-1003333333333',
+        'telegram_cooldown_minutes' => 5,
+        'telegram_message_regex' => null,
+    ]);
+
+    // Standard non-matching announcement should skip the filtered playlist without touching its cooldown/preview
+    $holidayResponse = $this->postJson('/api/internal/telegram/event', [
+        'channel_id' => '-1003333333333',
+        'message' => "Dear Family, ❤️\nMay this Christmas fill your home with happiness!",
+        'message_id' => '1001',
+    ], ['X-Internal-Token' => 'test-internal-telegram-token']);
+
+    $holidayResponse->assertAccepted()
+        ->assertJson([
+            'channel_id' => '-1003333333333',
+            'matched' => 2,
+            'queued' => 1,
+            'skipped' => [
+                [
+                    'playlist_id' => $filteredPlaylist->id,
+                    'reason' => 'regex_mismatch',
+                ],
+            ],
+        ]);
+
+    Bus::assertDispatched(ProcessM3uImport::class, 1);
+    Bus::assertDispatched(ProcessM3uImport::class, fn (ProcessM3uImport $job) => $job->playlist->id === $unfilteredPlaylist->id);
+    Bus::assertNotDispatched(ProcessM3uImport::class, fn (ProcessM3uImport $job) => $job->playlist->id === $filteredPlaylist->id);
+
+    $filteredPlaylist->refresh();
+    expect($filteredPlaylist->telegram_last_triggered_at)->toBeNull()
+        ->and($filteredPlaylist->telegram_last_message_preview)->toBeNull();
+
+    // Format-matching schedule post (dividers + numbered lines + timestamps) triggers the filtered playlist
+    $scheduleMessage = "----------------------------------------\nNFL Game Pass 24.12.2026\n----------------------------------------\nNFL Game Pass 01: Houston Texans vs Philadelphia Eagles @ Dec 24 08:15 PM ET";
+
+    $this->postJson('/api/internal/telegram/event', [
+        'channel_id' => '-1003333333333',
+        'message' => $scheduleMessage,
+        'message_id' => '1002',
+    ], ['X-Internal-Token' => 'test-internal-telegram-token'])
+        ->assertAccepted()
+        ->assertJson([
+            'matched' => 2,
+            'queued' => 1,
+        ]);
+
+    // Different group/channel post using the same timestamp/numbered format also triggers it
+    $this->postJson('/api/internal/telegram/event', [
+        'channel_id' => '-1003333333333',
+        'message' => 'LIVE EVENT 01 - 7:30am Paul v Doumbe',
+        'message_id' => '1003',
+    ], ['X-Internal-Token' => 'test-internal-telegram-token'])
+        ->assertAccepted()
+        ->assertJson([
+            'matched' => 2,
+            'queued' => 1,
+        ]);
+
+    Bus::assertDispatched(ProcessM3uImport::class, 3);
+    Bus::assertDispatched(ProcessM3uImport::class, fn (ProcessM3uImport $job) => $job->playlist->id === $filteredPlaylist->id);
+
+    $filteredPlaylist->refresh();
+    expect($filteredPlaylist->telegram_last_triggered_at)->not->toBeNull()
+        ->and($filteredPlaylist->telegram_last_message_preview)->toBe('LIVE EVENT 01 - 7:30am Paul v Doumbe');
 });

@@ -1851,6 +1851,13 @@ class PlaylistResource extends Resource implements CopilotResource
                                 ->minValue(0)
                                 ->maxValue(1440)
                                 ->helperText(__('Ignore duplicate posts within this window after a Telegram-triggered sync (0 disables cooldown).')),
+                            TextInput::make('telegram_message_regex')
+                                ->label(__('Message Match Regex (optional)'))
+                                ->placeholder(__('e.g. \d{1,2}:\d{2}|LIVE EVENT|updated'))
+                                ->maxLength(500)
+                                ->columnSpanFull()
+                                ->rules([new ValidRegexPattern])
+                                ->helperText(__('Optional regex (no / delimiters needed; case-insensitive, multiline) to filter which posts trigger a sync — match your provider\'s update format (e.g. timestamps, numbered lines, or dividers) or keywords to ignore general announcements. Leave blank to sync on every message.')),
                         ])
                         ->visible(function (Get $get): bool {
                             if (! $get('auto_sync')) {
