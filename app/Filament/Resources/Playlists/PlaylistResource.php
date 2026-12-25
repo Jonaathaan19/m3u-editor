@@ -1894,9 +1894,9 @@ class PlaylistResource extends Resource implements CopilotResource
                                 ->hidden(fn (Get $get): bool => ! $get('auto_resync_on_failure')),
                         ])->hidden(fn (Get $get): bool => ! $get('auto_sync')),
 
-                    Callout::make(__('Last Synced'))
+                    Callout::make(fn (?Playlist $record): string => $record?->telegram_last_triggered_at ? __('Sync Status') : __('Last Synced'))
                         ->columnSpan(2)
-                        ->description(function (?Playlist $record): string {
+                        ->description(function (?Playlist $record): HtmlString|string {
                             $lastSynced = app(DateFormatService::class)->format($record?->synced);
 
                             if (! $record?->telegram_last_triggered_at) {
@@ -1904,11 +1904,20 @@ class PlaylistResource extends Resource implements CopilotResource
                             }
 
                             $lastTelegram = app(DateFormatService::class)->format($record->telegram_last_triggered_at);
-                            $preview = filled($record->telegram_last_message_preview)
-                                ? " — \"{$record->telegram_last_message_preview}\""
+                            $matched = filled($record->telegram_last_matched_text)
+                                ? ' &middot; '.e(__('Matched')).' <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono dark:bg-white/10">'.e($record->telegram_last_matched_text).'</code>'
                                 : '';
 
-                            return "{$lastSynced} • ".__('Last Telegram trigger: :time', ['time' => $lastTelegram]).$preview;
+                            $lines = [
+                                '<div><span class="font-medium text-gray-950 dark:text-white">'.e(__('Last Synced:')).'</span> '.e($lastSynced).'</div>',
+                                '<div><span class="font-medium text-gray-950 dark:text-white">'.e(__('Telegram Trigger:')).'</span> '.e($lastTelegram).$matched.'</div>',
+                            ];
+
+                            if (filled($record->telegram_last_message_preview)) {
+                                $lines[] = '<div><span class="font-medium text-gray-950 dark:text-white">'.e(__('Message:')).'</span> '.e($record->telegram_last_message_preview).'</div>';
+                            }
+
+                            return new HtmlString('<div class="space-y-1">'.implode('', $lines).'</div>');
                         }),
                 ]),
         ];

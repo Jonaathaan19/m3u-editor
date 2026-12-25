@@ -345,6 +345,12 @@ it('filters incoming telegram messages by optional playlist regex before syncing
             'queued' => 1,
         ]);
 
+    $filteredPlaylist->refresh();
+    expect($filteredPlaylist->telegram_last_message_preview)
+        ->toStartWith('NFL Game Pass 24.12.2026')
+        ->not->toContain('-----')
+        ->and($filteredPlaylist->telegram_last_matched_text)->not->toBeNull();
+
     // Different group/channel post using the same timestamp/numbered format also triggers it
     $this->postJson('/api/internal/telegram/event', [
         'channel_id' => '-1003333333333',
@@ -362,5 +368,18 @@ it('filters incoming telegram messages by optional playlist regex before syncing
 
     $filteredPlaylist->refresh();
     expect($filteredPlaylist->telegram_last_triggered_at)->not->toBeNull()
-        ->and($filteredPlaylist->telegram_last_message_preview)->toBe('LIVE EVENT 01 - 7:30am Paul v Doumbe');
+        ->and($filteredPlaylist->telegram_last_message_preview)->toBe('LIVE EVENT 01 - 7:30am Paul v Doumbe')
+        ->and($filteredPlaylist->telegram_last_matched_text)->toBe('01 -');
+
+    $unfilteredPlaylist->refresh();
+    expect($unfilteredPlaylist->telegram_last_matched_text)->toBeNull();
+
+    Livewire::test(EditPlaylist::class, ['record' => $filteredPlaylist->id])
+        ->assertSee('Sync Status')
+        ->assertSee('Last Synced:')
+        ->assertSee('Telegram Trigger:')
+        ->assertSee('Matched')
+        ->assertSee('01 -')
+        ->assertSee('Message:')
+        ->assertSee('LIVE EVENT 01 - 7:30am Paul v Doumbe');
 });

@@ -34,7 +34,8 @@ class TelegramSyncTriggerService
         $skipped = [];
 
         foreach ($playlists as $playlist) {
-            if (! $this->matchesMessageRegex($playlist->telegram_message_regex, $messageText, $playlist->id)) {
+            $regexResult = $this->evaluateMessageRegex($playlist->telegram_message_regex, $messageText, $playlist->id);
+            if (! $regexResult['matched']) {
                 $skipped[] = [
                     'playlist_id' => $playlist->id,
                     'reason' => 'regex_mismatch',
@@ -80,14 +81,10 @@ class TelegramSyncTriggerService
                     continue;
                 }
 
-                $preview = Str::of($messageText)
-                    ->squish()
-                    ->limit(120)
-                    ->toString();
-
                 $playlist->update([
                     'telegram_last_triggered_at' => now(),
-                    'telegram_last_message_preview' => $preview !== '' ? $preview : null,
+                    'telegram_last_message_preview' => $this->formatMessagePreview($messageText),
+                    'telegram_last_matched_text' => $regexResult['match_text'],
                     'resync_attempt' => 0,
                 ]);
 
@@ -99,6 +96,7 @@ class TelegramSyncTriggerService
                     'playlist_id' => $playlist->id,
                     'channel_id' => $channelId,
                     'message_id' => $messageId,
+                    'matched_text' => $regexResult['match_text'],
                     'sync_run_id' => $syncRun->id,
                 ]);
             } finally {
@@ -114,16 +112,22 @@ class TelegramSyncTriggerService
         ];
     }
 
-    private function matchesMessageRegex(?string $pattern, string $messageText, int $playlistId): bool
+    /**
+     * Evaluate the playlist's optional regex against the incoming Telegram message.
+     *
+     * @return array{matched: bool, match_text: ?string}
+     */
+    private function evaluateMessageRegex(?string $pattern, string $messageText, int $playlistId): array
     {
         $trimmed = trim((string) $pattern);
 
         if ($trimmed === '') {
-            return true;
+            return ['matched' => true, 'match_text' => null];
         }
 
         $compiled = ValidRegexPattern::compile($trimmed, 'imu');
-        $result = @preg_match($compiled, $messageText);
+        $matches = [];
+        $result = @preg_match($compiled, $messageText, $matches);
 
         if ($result === false) {
             Log::warning('TelegramSyncTrigger: invalid regex pattern configured on playlist', [
@@ -131,9 +135,34 @@ class TelegramSyncTriggerService
                 'pattern' => $trimmed,
             ]);
 
-            return false;
+            return ['matched' => false, 'match_text' => null];
         }
 
-        return $result === 1;
+        if ($result !== 1) {
+            return ['matched' => false, 'match_text' => null];
+        }
+
+        $matchedText = Str::of((string) ($matches[0] ?? ''))
+            ->squish()
+            ->limit(80)
+            ->toString();
+
+        return [
+            'matched' => true,
+            'match_text' => $matchedText !== '' ? $matchedText : null,
+        ];
+    }
+
+    private function formatMessagePreview(string $messageText): ?string
+    {
+        $cleaned = preg_replace('/^\s*[-=_─━*]{3,}\s*$/mu', '', $messageText) ?? $messageText;
+        $cleaned = preg_replace('/[-=_─━]{5,}/u', ' ', $cleaned) ?? $cleaned;
+
+        $preview = Str::of($cleaned)
+            ->squish()
+            ->limit(120)
+            ->toString();
+
+        return $preview !== '' ? $preview : null;
     }
 }
